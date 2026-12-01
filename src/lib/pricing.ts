@@ -2,10 +2,14 @@
  * BPWC instant-estimate pricing.
  *
  * ─────────────────────────────────────────────────────────────────────────────
- *  SOURCE OF TRUTH: BPWC_BiddingCalculator_v4.1.xlsx
+ *  SOURCE OF TRUTH: BPWC_BiddingCalculator_v4 (Google Sheet in Drive),
+ *  'Window Estimate' tab + 'Controls' tab. NEW RATES LIVE 2026-11-26 (Austin):
+ *  full-service rates up about 18%, jobs over $1,000 get x1.10, Exterior Only
+ *  is glass only at 0.60 of Full Service. The old xlsx (v4.1) and the sheet's
+ *  'Window Estimate (Old Rates)' tab are reference only — never price from them.
  *
- *  Every rate below is copied from that workbook, with sheet/cell references so
- *  it can be re-checked whenever Austin updates it. This file is the only place
+ *  Every rate below is copied from that sheet, with tab/cell references so it
+ *  can be re-checked whenever Austin updates it. This file is the only place
  *  the web app defines a price.
  * ─────────────────────────────────────────────────────────────────────────────
  *
@@ -25,24 +29,38 @@
 export type ServiceLevel = 'full' | 'exterior'
 
 /* ───────────────────────────────────────────────────────────────────────────
- * RATE CARD — mirrors BPWC_BiddingCalculator_v4.1.xlsx
+ * RATE CARD — mirrors BPWC_BiddingCalculator_v4 (Google Sheet), rates of 2026-11-26
  * ──────────────────────────────────────────────────────────────────────────── */
 
 export const PRICING = {
-  /**
-   * Controls!B43. Austin set this to $250 on 2026-08-24 (workbook v4.1 had
-   * $275, which itself replaced $225). Update the workbook so they don't drift.
-   */
+  /** Controls!B43 — $250 minimum service charge (unchanged on 2026-11-26). */
   minimumCharge: 250,
 
   /** Controls!B10 — first-time clean multiplier (was 1.2, bumped to 1.3). */
   firstTimeMultiplier: 1.3,
 
-  /** Controls!B11 — exterior-only price as a share of Full Service. */
-  exteriorOnlyFactor: 0.7,
+  /**
+   * Controls!B11 / 'Window Estimate'!H5 — Exterior Only as a share of Full
+   * Service. 0.70 until 2026-11-26, now 0.60. Austin: Exterior Only is ONE
+   * option, the standard — glass only, screens NOT included. (The sheet's 0.70
+   * "exterior with screens added" price is quoted by the office only when a
+   * customer asks for it; the site never shows it.)
+   */
+  exteriorOnlyFactor: 0.6,
+
+  /**
+   * 'Window Estimate'!H7 / H8 — large-job multiplier. The sheet applies x1.10
+   * when the one-time Full Service price (pane subtotal x first-time
+   * multiplier) is strictly over $1,000:
+   *   E37 = E32*E36*IF(E32*E36>$H$7,$H$8,1)
+   * Exterior Only is derived from that already-multiplied Full Service price.
+   */
+  largeJobThreshold: 1000,
+  largeJobMultiplier: 1.1,
 
   /**
    * Per-PANE rates by floor — 'Window Estimate' B18 / B19 / B20.
+   * 2026-11-26: $6 / $10 / $20 became $7 / $12 / $24.
    *
    * Note the second-floor rate is about height, not access method. BPWC works
    * second-storey glass with a water-fed pole wherever possible and actively
@@ -50,31 +68,35 @@ export const PRICING = {
    * other second-floor pane. Don't describe this to customers as "ladder work".
    */
   perPaneByFloor: {
-    ground: 6, // B18 — 1st floor
-    second: 10, // B19 — 2nd floor
-    third: 20, // B20 — 3rd floor
+    ground: 7, // B18 — 1st floor (was 6)
+    second: 12, // B19 — 2nd floor (was 10)
+    third: 24, // B20 — 3rd floor (was 20)
   },
 
-  /** 'Window Estimate' B28 — sliding glass doors / large fixed panes, per panel. */
-  perSlidingDoorPanel: 10,
+  /** 'Window Estimate' B28 — sliding glass doors / large fixed panes, per panel (was 10). */
+  perSlidingDoorPanel: 12,
 
-  /** 'Window Estimate' B25 — louvers (jalousies), per set. Very common on Oahu. */
-  perLouverSet: 18,
+  /** 'Window Estimate' B25 — louvers (jalousies), per set (was 18). Very common on Oahu. */
+  perLouverSet: 21,
 
   /**
-   * 'Window Estimate' B23 — per pane.
+   * 'Window Estimate' B23 — per pane (was 18).
    *
    * This is about INTERIOR height: any pane needing a step stool or ladder on
    * the INSIDE of the house. Includes small transom panes sitting above other
    * windows. Panes that are high on both the inside and the outside also belong
    * in this bucket.
    */
-  perHighInteriorPane: 18,
+  perHighInteriorPane: 21,
 
-  /** Glass railings, per railing. Austin, 2026-08-24 — not in workbook v4.1. */
+  /**
+   * Glass railings, per railing. Austin, 2026-08-24 — not in the calculator
+   * sheet, so the 2026-11-26 rate change did not name it. Left at $10 until
+   * Austin sets a new figure.
+   */
   perGlassRailing: 10,
 
-  /** 'Window Estimate' B29 / Controls!B39 — solar panels, flat per panel. */
+  /** 'Window Estimate' B29 / Controls!B39 — solar panels, flat per panel (unchanged 2026-11-26). */
   perSolarPanel: 9,
 
   /** Controls!B40 — glass restoration (hard water), per pane. */
@@ -178,10 +200,11 @@ function paneSubtotal(i: QuoteInputs): number {
 }
 
 /**
- * Mirrors the workbook:
- *   Full Service Price = Pane Subtotal × First-Time Multiplier   (E37)
- *   Exterior-Only      = Full Service × 0.7                      (E39)
- *   Minimum check      = if below Controls!B43, apply minimum    (E40)
+ * Mirrors the sheet ('Window Estimate' tab, rates of 2026-11-26):
+ *   Full Service Price = Pane Subtotal × First-Time Multiplier,
+ *                        × 1.10 when that product is over $1,000   (E37)
+ *   Exterior-Only      = Full Service × 0.60                       (E39)
+ *   Minimum check      = if below Controls!B43, apply minimum      (E41)
  */
 export function calculateQuote(inputs: QuoteInputs): QuoteRange {
   const p = PRICING
@@ -189,6 +212,9 @@ export function calculateQuote(inputs: QuoteInputs): QuoteRange {
   let price = paneSubtotal(inputs)
 
   if (inputs.firstTime) price *= p.firstTimeMultiplier
+  // Large-job multiplier: tested on the one-time Full Service price, BEFORE the
+  // exterior factor, exactly as the sheet does (E32*E36 > H7).
+  if (price > p.largeJobThreshold) price *= p.largeJobMultiplier
   if (inputs.service === 'exterior') price *= p.exteriorOnlyFactor
 
   // Solar is billed flat as its own line item — not subject to the exterior
