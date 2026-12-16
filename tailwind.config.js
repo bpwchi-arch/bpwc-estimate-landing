@@ -9,7 +9,12 @@ export default {
     ],
     theme: {
         extend: {
+            // BPWC tokens from the Creative edge playbook, BPWC tab (brand tab wins on color/type).
             colors: {
+                pacific: { DEFAULT: "#123F5E", 700: "#0E3249", 50: "#EEF4F8" },
+                glass: "#DDEBF1",
+                squeegee: { DEFAULT: "#F2C230", hover: "#E5B31C" },
+                danger: { DEFAULT: "#A52A1A", bg: "#FBEDEA" },
                 border: "hsl(var(--border))",
                 input: "hsl(var(--input))",
                 ring: "hsl(var(--ring))",
@@ -43,6 +48,9 @@ export default {
                     DEFAULT: "hsl(var(--card))",
                     foreground: "hsl(var(--card-foreground))",
                 },
+            },
+            fontFamily: {
+                sans: ['"Archivo Variable"', 'Archivo', 'system-ui', 'sans-serif'],
             },
             borderRadius: {
                 lg: "var(--radius)",
