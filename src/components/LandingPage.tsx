@@ -7,9 +7,23 @@ import {
   Phone,
   Plus,
   Star,
-  Upload,
   X,
 } from 'lucide-react'
+import {
+  PhotoPicker,
+  SendFailureNotice,
+  TextField,
+  addressInput,
+  classifyFailure,
+  digits,
+  emailInput,
+  focusFirstError,
+  formatPhone,
+  nameInput,
+  phoneInput,
+  validateLead,
+  type SendFailure,
+} from '@/components/LeadFields'
 import {
   calculateQuote,
   formatRange,
@@ -188,7 +202,10 @@ export default function LandingPage() {
   // Which flow produced the confirmation screen.
   const [doneIntent, setDoneIntent] = useState<'exact_price' | 'range_accepted'>('exact_price')
   const [photos, setPhotos] = useState<File[]>([])
-  const [error, setError] = useState('')
+  // Field errors (empty or malformed) live beside each field. Send failures are
+  // a separate state with separate copy, so the two can never be confused.
+  const [tried, setTried] = useState(false)
+  const [failure, setFailure] = useState<SendFailure | null>(null)
   const [sending, setSending] = useState(false)
   const [done, setDone] = useState(false)
 
@@ -223,14 +240,28 @@ export default function LandingPage() {
   const scrollTo = (r: React.RefObject<HTMLDivElement>) =>
     r.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 
-  const submit = async (e: React.FormEvent) => {
+  /** Validate the form being sent; show every problem at once, beside its field. */
+  const check = (form: HTMLFormElement, emailRequired: boolean) => {
+    setTried(true)
+    const found = validateLead({ name, phone, address, email }, { emailRequired })
+    if (Object.keys(found).length) {
+      focusFirstError(form, found)
+      return false
+    }
+    return true
+  }
+
+  // Once someone has tried to send, errors clear as soon as each field is fixed.
+  const live = (emailRequired: boolean) =>
+    tried ? validateLead({ name, phone, address, email }, { emailRequired }) : {}
+
+  const submit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    if (!name.trim()) return setError('Please add your name')
-    if (phone.replace(/\D/g, '').length < 10)
-      return setError('Please add a phone number we can text')
-    if (!address.trim()) return setError('Please add the service address')
-    setError('')
+    if (sending) return
+    setFailure(null)
+    if (!check(e.currentTarget, false)) return
     setSending(true)
+    let stage: 'upload' | 'submit' = 'upload'
 
     try {
       /**
@@ -244,18 +275,20 @@ export default function LandingPage() {
         const fd = new FormData()
         photos.forEach((f) => fd.append('photos', f))
         const up = await fetch('/api/upload-photos', { method: 'POST', body: fd })
-        if (!up.ok) throw new Error('upload failed')
+        if (!up.ok) throw new Error(`upload ${up.status}`)
         photoUrls = (await up.json()).photoUrls ?? []
       }
+      stage = 'submit'
 
       const textingPhotos = photoUrls.length === 0
 
       const rangeText = formatRange(quote)
       const payload = {
         intent: 'exact_price',
-        name,
-        phone,
-        address,
+        name: name.trim(),
+        phone: digits(phone),
+        address: address.trim(),
+        email: email.trim(),
         services: ['windows'],
         windowService:
           q.service === 'full' ? 'interior-exterior' : 'exterior-only',
@@ -290,20 +323,15 @@ export default function LandingPage() {
        * genuinely does not exist anywhere. In that case we must NOT show a
        * confirmation screen or fire a conversion; we tell them to call.
        */
-      if (!res.ok) {
-        const body = await res.json().catch(() => null)
-        throw new Error(body?.message || 'submit failed')
-      }
+      if (!res.ok) throw new Error(`submit ${res.status}`)
       // Fire once, only after the submission actually succeeds.
       fireEstimateConversion()
       fireMetaLead()
+      setDoneIntent('exact_price')
       setDone(true)
     } catch (err) {
-      setError(
-        err instanceof Error && err.message !== 'submit failed'
-          ? err.message
-          : `Something went wrong sending that. Please call or text us at ${PHONE_DISPLAY} and we'll sort it out.`
-      )
+      // Raw messages ("Failed to fetch", "upload failed") never reach the customer.
+      setFailure(classifyFailure(err, stage))
     } finally {
       setSending(false)
     }
@@ -321,38 +349,33 @@ export default function LandingPage() {
    * conversion events fire once, only after the API says the lead is safe.
    */
   const openSchedule = () => {
-    setError('')
+    setFailure(null)
     setScheduleOpen(true)
     // Wait a tick so the section exists before we scroll to it.
     setTimeout(() => scrollTo(scheduleRef), 50)
   }
 
   const openExactPrice = () => {
-    setError('')
+    setFailure(null)
     setScheduleOpen(false)
     setTimeout(() => scrollTo(formRef), 50)
   }
 
-  const submitRange = async (e: React.FormEvent) => {
+  const submitRange = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (sending) return
-    if (!name.trim()) return setError('Please add your name')
-    if (phone.replace(/\D/g, '').length < 10)
-      return setError('Please add a mobile number we can text')
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()))
-      return setError('Please add a valid email address')
-    if (!address.trim()) return setError('Please add the service address')
-    setError('')
+    setFailure(null)
+    if (!check(e.currentTarget, true)) return
     setSending(true)
 
     try {
       const rangeText = formatRange(quote)
       const payload = {
         intent: 'range_accepted',
-        name,
-        phone,
+        name: name.trim(),
+        phone: digits(phone),
         email: email.trim(),
-        address,
+        address: address.trim(),
         preferredDays: preferredDays.trim(),
         services: ['windows'],
         windowService:
@@ -382,68 +405,55 @@ export default function LandingPage() {
         body: JSON.stringify(payload),
       })
 
-      if (!res.ok) {
-        const body = await res.json().catch(() => null)
-        throw new Error(body?.message || 'submit failed')
-      }
+      if (!res.ok) throw new Error(`submit ${res.status}`)
       // Fire once, only after the submission actually succeeds.
       fireEstimateConversion()
       fireMetaLead()
       setDoneIntent('range_accepted')
       setDone(true)
     } catch (err) {
-      setError(
-        err instanceof Error && err.message !== 'submit failed'
-          ? err.message
-          : `Something went wrong sending that. Please call or text us at ${PHONE_DISPLAY} and we'll sort it out.`
-      )
+      setFailure(classifyFailure(err, 'submit'))
     } finally {
       setSending(false)
     }
   }
 
-  if (done && doneIntent === 'range_accepted') {
-    return (
-      <div className="mx-auto flex min-h-screen max-w-lg flex-col items-center justify-center px-6 text-center">
-        <div className="flex h-16 w-16 items-center justify-center rounded-full bg-green-100">
-          <Check className="h-8 w-8 text-green-700" />
-        </div>
-        <h1 className="mt-6 text-3xl font-bold text-slate-900">
-          Thanks, {name.trim().split(' ')[0]}!
-        </h1>
-        <p className="mt-3 text-lg text-slate-600">
-          We&rsquo;ve got your request. Our office will reach out shortly with
-          your estimate and available dates. Your price will fall within the
-          range shown, confirmed against your window count.
-        </p>
-      </div>
-    )
-  }
-
   if (done) {
+    const first = name.trim().split(/\s+/)[0]
+    const ranged = doneIntent === 'range_accepted'
+    const textingPhotos = !ranged && photos.length === 0
     return (
-      <div className="mx-auto flex min-h-screen max-w-lg flex-col items-center justify-center px-6 text-center">
-        <div className="flex h-16 w-16 items-center justify-center rounded-full bg-green-100">
-          <Check className="h-8 w-8 text-green-700" />
+      <main className="min-h-screen bg-glass px-5 py-12">
+        <div className="mx-auto max-w-lg rounded-xl border border-pacific/10 bg-white p-6 sm:p-8" role="status">
+          <img src={LOGO_SRC} alt="Blue Pacific Window Cleaning" width={600} height={215} className="w-40" />
+          <div className="mt-6 flex h-12 w-12 items-center justify-center rounded-full bg-pacific text-white">
+            <Check className="h-6 w-6" aria-hidden />
+          </div>
+          <h1 className="font-display mt-4 text-3xl font-bold leading-tight text-pacific">
+            Sent. Mahalo, {first}.
+          </h1>
+          <p className="mt-3 text-lg leading-relaxed text-slate-700">
+            {ranged
+              ? <>We have your request at <strong className="text-slate-900">{formatRange(quote)}</strong>. Our office emails your estimate and texts open dates to <strong className="text-slate-900">{formatPhone(phone)}</strong>.</>
+              : <>We will text your exact price to <strong className="text-slate-900">{formatPhone(phone)}</strong>{photos.length ? <> from the {photos.length} photo{photos.length === 1 ? '' : 's'} you sent.</> : '.'}</>}
+          </p>
+          {textingPhotos && (
+            <div className="mt-5 rounded-lg bg-squeegee/20 p-4 text-[15px] text-slate-900">
+              <p className="font-semibold">One step left: your photos.</p>
+              <p className="mt-1">
+                Text them to{' '}
+                <a href={SMS_HREF} onClick={() => trackTextPhotos('form')} className="font-semibold underline">
+                  {PHONE_DISPLAY}
+                </a>
+                , a few at a time. Your exact price comes back faster with them.
+              </p>
+            </div>
+          )}
+          <p className="mt-6 text-sm text-slate-500">
+            Wrong number or need to change something? Call or text {PHONE_DISPLAY}.
+          </p>
         </div>
-        <h1 className="mt-6 text-3xl font-bold text-slate-900">
-          Got it, {name.split(' ')[0]}.
-        </h1>
-        <p className="mt-3 text-lg text-slate-600">
-          We&rsquo;ll text you at {phone} shortly with your final price.
-        </p>
-        <p className="mt-6 rounded-xl bg-sky-50 p-4 text-sm text-sky-900">
-          Haven&rsquo;t sent photos yet? Text them to{' '}
-          <a
-            href={SMS_HREF}
-            onClick={() => trackTextPhotos('form')}
-            className="font-semibold underline"
-          >
-            {PHONE_DISPLAY}
-          </a>{' '}
-          and we&rsquo;ll have your exact price back to you faster.
-        </p>
-      </div>
+      </main>
     )
   }
 
@@ -459,7 +469,7 @@ export default function LandingPage() {
           className="absolute inset-0 h-full w-full object-cover object-center"
           fetchPriority="high"
         />
-        <div className="absolute inset-0 bg-gradient-to-b from-slate-950/85 via-slate-900/70 to-slate-900/85" />
+        <div className="absolute inset-0 bg-pacific/80" />
 
         <div className="relative mx-auto max-w-3xl px-6 py-14 text-center sm:py-20">
           {/*
@@ -477,7 +487,7 @@ export default function LandingPage() {
             LOGO_SRC is a white-background JPEG, which is invisible here because
             it sits on the white card.
           */}
-          <div className="mx-auto inline-block rounded-2xl bg-white px-6 py-4 shadow-lg">
+          <div className="mx-auto inline-block rounded-xl bg-white px-6 py-4">
             <img
               src={LOGO_SRC}
               alt="Blue Pacific Window Cleaning"
@@ -488,27 +498,24 @@ export default function LandingPage() {
             />
           </div>
 
-          <p className="mt-6 text-sm font-semibold uppercase tracking-widest text-sky-300">
-            Streak free windows, every time
-          </p>
-          <h1 className="mt-2 text-4xl font-bold leading-tight text-white sm:text-5xl">
-            Oahu&rsquo;s #1 rated window cleaners
+          <h1 className="font-display mt-8 text-4xl font-bold leading-[1.1] text-white sm:text-5xl">
+            Streak-free windows. A real price in about a minute.
           </h1>
-          <p className="mx-auto mt-4 max-w-xl text-lg text-slate-200">
-            Get a real price in about a minute. No walkthrough, no waiting on a
-            callback, no pressure.
+          <p className="mx-auto mt-4 max-w-xl text-lg text-white/85">
+            Count your panes for a range, send photos for the exact price. No
+            walkthrough, no waiting on a callback, no pressure.
           </p>
 
           <div className="mt-8 flex flex-col justify-center gap-3 sm:flex-row">
             <button
               onClick={() => scrollTo(calcRef)}
-              className="rounded-xl bg-sky-500 px-7 py-4 text-base font-semibold text-white shadow-lg transition hover:bg-sky-400"
+              className="rounded-lg bg-squeegee px-7 py-4 text-base font-bold text-pacific transition-colors hover:bg-squeegee-hover"
             >
               See my price
             </button>
             <button
               onClick={openCallSheet}
-              className="flex items-center justify-center gap-2 rounded-xl border border-white/30 bg-white/10 px-7 py-4 text-base font-semibold text-white backdrop-blur transition hover:bg-white/20"
+              className="flex items-center justify-center gap-2 rounded-lg border border-white/50 px-7 py-4 text-base font-semibold text-white transition-colors hover:bg-white/10"
             >
               <Phone className="h-4 w-4" />
               {PHONE_DISPLAY}
@@ -524,26 +531,24 @@ export default function LandingPage() {
                     {r.rating}
                   </span>
                 </div>
-                <div className="mt-0.5 text-xs text-slate-300">{r.count}</div>
-                {r.source && (
-                  <div className="text-[11px] uppercase tracking-wide text-slate-400">
-                    {r.source}
-                  </div>
-                )}
+                <div className="mt-0.5 text-xs text-white/80">
+                  {r.count} on {r.source}
+                </div>
               </div>
             ))}
           </div>
-          <p className="mt-6 text-sm text-slate-300">
-            {TOTAL_REVIEWS} five-star reviews &middot; Serving Oahu for over 30
-            years &middot; Licensed &amp; insured
-          </p>
+          <ul className="mt-6 flex flex-wrap justify-center gap-x-5 gap-y-1 text-sm text-white/80">
+            <li>{TOTAL_REVIEWS} five-star reviews</li>
+            <li>Serving Oʻahu for over 30 years</li>
+            <li>Licensed and insured</li>
+          </ul>
         </div>
       </header>
 
       {/* ── Calculator ───────────────────────────────────────────────────── */}
-      <section ref={calcRef} className="bg-slate-50 px-4 py-14 sm:py-16">
+      <section ref={calcRef} className="bg-glass px-4 py-14 sm:py-16">
         <div className="mx-auto max-w-lg">
-          <h2 className="text-center text-3xl font-bold text-slate-900">
+          <h2 className="font-display text-center text-3xl font-bold text-pacific">
             See your price
           </h2>
           <p className="mt-2 text-center text-slate-600">
@@ -551,7 +556,7 @@ export default function LandingPage() {
             photos.
           </p>
 
-          <div className="mt-5 rounded-xl bg-amber-50 p-4 text-sm leading-relaxed text-amber-900">
+          <div className="mt-5 rounded-lg border border-pacific/15 bg-white p-4 text-sm leading-relaxed text-slate-700">
             <strong className="font-semibold">
               Count panes of glass, not windows.
             </strong>{' '}
@@ -569,10 +574,11 @@ export default function LandingPage() {
               <button
                 key={value}
                 onClick={() => setQ((p) => ({ ...p, service: value }))}
-                className={`flex-1 rounded-xl border-2 px-4 py-3 text-sm font-semibold transition ${
+                aria-pressed={q.service === value}
+                className={`flex-1 rounded-lg border px-4 py-3 text-sm font-semibold transition-colors ${
                   q.service === value
-                    ? 'border-sky-600 bg-sky-600 text-white'
-                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                    ? 'border-pacific bg-pacific text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:border-pacific'
                 }`}
               >
                 {label}
@@ -585,7 +591,7 @@ export default function LandingPage() {
               : 'Outside surfaces only. Screens not included.'}
           </p>
 
-          <div className="mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-white">
             {FIELDS.map((f, i) => (
               <div
                 key={f.key}
@@ -626,13 +632,13 @@ export default function LandingPage() {
           </div>
 
           <div
-            className="mt-5 rounded-2xl border-2 border-sky-100 bg-white p-5 text-center"
+            className="mt-5 rounded-xl border border-pacific/20 bg-white p-5 text-center"
             aria-live="polite"
           >
             <div className="text-sm font-medium text-slate-600">
               Your estimated range
             </div>
-            <div className="mt-1 text-4xl font-bold text-slate-900">
+            <div className="font-display mt-1 text-4xl font-bold text-pacific">
               {priced ? formatRange(quote) : '—'}
             </div>
             {priced ? (
@@ -664,7 +670,7 @@ export default function LandingPage() {
                   the calculator would look broken.
                 */}
                 {planSavesMoney(quote) && (
-                  <div className="mt-5 rounded-xl bg-sky-50 p-4 text-left">
+                  <div className="mt-5 rounded-lg bg-glass/60 p-4 text-left">
                     <p className="text-sm font-semibold text-slate-900">
                       Save up to {Math.round(MAX_PLAN_DISCOUNT * 100)}% with a
                       maintenance plan
@@ -681,7 +687,7 @@ export default function LandingPage() {
                         >
                           <span className="text-slate-600">
                             {plan.label}
-                            <span className="ml-1.5 rounded bg-white px-1.5 py-0.5 font-semibold text-sky-700">
+                            <span className="ml-1.5 rounded bg-white px-1.5 py-0.5 font-semibold text-pacific">
                               −{Math.round(plan.discount * 100)}%
                             </span>
                           </span>
@@ -698,13 +704,13 @@ export default function LandingPage() {
                 <div className="mt-5 grid gap-3">
                   <button
                     onClick={openExactPrice}
-                    className="w-full rounded-xl bg-sky-600 px-6 py-4 text-base font-semibold text-white transition hover:bg-sky-500"
+                    className="w-full rounded-lg bg-pacific px-6 py-4 text-base font-semibold text-white transition-colors hover:bg-pacific-700"
                   >
                     Get my exact price
                   </button>
                   <button
                     onClick={openSchedule}
-                    className="w-full rounded-xl bg-emerald-600 px-6 py-4 text-base font-semibold text-white transition hover:bg-emerald-500"
+                    className="w-full rounded-lg border border-pacific bg-white px-6 py-4 text-base font-semibold text-pacific transition-colors hover:bg-pacific-50"
                   >
                     I&rsquo;m happy with this range &mdash; schedule me
                   </button>
@@ -723,7 +729,7 @@ export default function LandingPage() {
       {priced && scheduleOpen && (
         <section ref={scheduleRef} className="bg-white px-4 py-14 sm:py-16">
           <div className="mx-auto max-w-lg">
-            <h2 className="text-center text-3xl font-bold text-slate-900">
+            <h2 className="font-display text-center text-3xl font-bold text-pacific">
               Schedule me at this range
             </h2>
             <p className="mt-2 text-center text-slate-600">
@@ -740,65 +746,34 @@ export default function LandingPage() {
               </p>
             )}
 
-            <form onSubmit={submitRange} className="mt-6 space-y-3">
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Your name"
-                autoComplete="name"
-                className="w-full rounded-xl border border-slate-300 px-4 py-3.5 text-base outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
-              />
-              <input
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="Mobile number"
-                type="tel"
-                inputMode="tel"
-                autoComplete="tel"
-                className="w-full rounded-xl border border-slate-300 px-4 py-3.5 text-base outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
-              />
-              <input
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="Email address"
-                type="email"
-                inputMode="email"
-                autoComplete="email"
-                className="w-full rounded-xl border border-slate-300 px-4 py-3.5 text-base outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
-              />
-              <input
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder="Service address"
-                autoComplete="street-address"
-                className="w-full rounded-xl border border-slate-300 px-4 py-3.5 text-base outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
-              />
-              <input
-                value={preferredDays}
-                onChange={(e) => setPreferredDays(e.target.value)}
-                placeholder="Preferred days or dates (optional)"
-                className="w-full rounded-xl border border-slate-300 px-4 py-3.5 text-base outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
-              />
-              <textarea
-                value={scheduleNote}
-                onChange={(e) => setScheduleNote(e.target.value)}
-                placeholder="Anything we should know? (optional)"
-                rows={3}
-                className="w-full rounded-xl border border-slate-300 px-4 py-3.5 text-base outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
-              />
+            <form onSubmit={submitRange} noValidate className="mt-6 space-y-4">
+              <TextField label="Your name" field="name" value={name} onChange={(e) => setName(e.target.value)} error={live(true).name} {...nameInput} />
+              <TextField label="Mobile number" field="phone" hint="We text your open dates here." value={phone} onChange={(e) => setPhone(e.target.value)} onBlur={() => digits(phone).length === 10 && setPhone(formatPhone(phone))} error={live(true).phone} {...phoneInput} />
+              <TextField label="Email" field="email" hint="Your written estimate goes here." value={email} onChange={(e) => setEmail(e.target.value)} error={live(true).email} {...emailInput} />
+              <TextField label="Service address" field="address" value={address} onChange={(e) => setAddress(e.target.value)} error={live(true).address} {...addressInput} />
+              <TextField label="Preferred days or dates" optional field="other" value={preferredDays} onChange={(e) => setPreferredDays(e.target.value)} placeholder="e.g. weekday mornings" autoCapitalize="sentences" />
+              <div>
+                <label htmlFor="schedule-note" className="block text-[15px] font-semibold text-pacific">
+                  Anything we should know? <span className="font-normal text-slate-500">(optional)</span>
+                </label>
+                <textarea
+                  id="schedule-note"
+                  value={scheduleNote}
+                  onChange={(e) => setScheduleNote(e.target.value)}
+                  placeholder="Gate code, pets, access"
+                  rows={3}
+                  className="mt-1.5 block w-full rounded-lg border border-slate-300 px-4 py-3 text-base focus:border-pacific focus:outline-none focus:ring-2 focus:ring-pacific/30"
+                />
+              </div>
 
-              {error && (
-                <p className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
-                  {error}
-                </p>
-              )}
+              {failure && <SendFailureNotice kind={failure} smsHref={SMS_HREF} phoneDisplay={PHONE_DISPLAY} />}
 
               <button
                 type="submit"
                 disabled={sending}
-                className="w-full rounded-xl bg-emerald-600 px-6 py-4 text-base font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                className="w-full rounded-lg bg-squeegee px-6 py-4 text-base font-bold text-pacific transition-colors hover:bg-squeegee-hover disabled:opacity-60"
               >
-                {sending ? 'Sending…' : 'Schedule me'}
+                {sending ? 'Sending…' : failure ? 'Try again' : 'Schedule me'}
               </button>
               <p className="text-center text-xs text-slate-500">
                 No payment now. We&rsquo;ll confirm your price against your
@@ -807,7 +782,7 @@ export default function LandingPage() {
               <button
                 type="button"
                 onClick={openExactPrice}
-                className="w-full text-center text-sm font-medium text-sky-700 underline"
+                className="w-full text-center text-sm font-medium text-pacific underline"
               >
                 Rather send photos for an exact price?
               </button>
@@ -820,99 +795,52 @@ export default function LandingPage() {
       {priced && !scheduleOpen && (
         <section ref={formRef} className="bg-white px-4 py-14 sm:py-16">
           <div className="mx-auto max-w-lg">
-            <h2 className="text-center text-3xl font-bold text-slate-900">
+            <h2 className="font-display text-center text-3xl font-bold text-pacific">
               Get your exact price
             </h2>
             <p className="mt-2 text-center text-slate-600">
               {PHOTO_INSTRUCTIONS.outcome}
             </p>
 
-            <form onSubmit={submit} className="mt-6 space-y-3">
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Your name"
-                autoComplete="name"
-                className="w-full rounded-xl border border-slate-300 px-4 py-3.5 text-base outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
-              />
-              <input
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="Mobile number"
-                type="tel"
-                inputMode="tel"
-                autoComplete="tel"
-                className="w-full rounded-xl border border-slate-300 px-4 py-3.5 text-base outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
-              />
-              <input
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder="Service address"
-                autoComplete="street-address"
-                className="w-full rounded-xl border border-slate-300 px-4 py-3.5 text-base outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
-              />
+            <form onSubmit={submit} noValidate className="mt-6 space-y-4">
+              <TextField label="Your name" field="name" value={name} onChange={(e) => setName(e.target.value)} error={live(false).name} {...nameInput} />
+              <TextField label="Mobile number" field="phone" hint="We text your exact price here." value={phone} onChange={(e) => setPhone(e.target.value)} onBlur={() => digits(phone).length === 10 && setPhone(formatPhone(phone))} error={live(false).phone} {...phoneInput} />
+              <TextField label="Service address" field="address" value={address} onChange={(e) => setAddress(e.target.value)} error={live(false).address} {...addressInput} />
 
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <div className="flex items-center gap-2 font-semibold text-slate-900">
-                  <Camera className="h-4 w-4" />
+              <div>
+                <p className="flex items-center gap-2 text-[15px] font-semibold text-pacific">
+                  <Camera className="h-4 w-4" aria-hidden />
                   {PHOTO_INSTRUCTIONS.heading}
-                </div>
-                <ul className="mt-2 space-y-1 text-sm text-slate-600">
+                </p>
+                <ul className="mt-1.5 list-disc space-y-1 pl-5 text-sm text-slate-600">
                   {PHOTO_INSTRUCTIONS.steps.map((s) => (
-                    <li key={s}>&bull; {s}</li>
+                    <li key={s}>{s}</li>
                   ))}
                 </ul>
-                <p className="mt-2 text-xs text-slate-500">
-                  {PHOTO_INSTRUCTIONS.reassurance}
-                </p>
-
-                <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                  <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-700 hover:border-sky-400">
-                    <Upload className="h-4 w-4" />
-                    {photos.length
-                      ? `${photos.length} photo${photos.length === 1 ? '' : 's'} added`
-                      : 'Upload photos'}
-                    <input
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      className="hidden"
-                      onChange={(e) =>
-                        setPhotos(Array.from(e.target.files ?? []))
-                      }
-                    />
-                  </label>
-
-                  {/* The path most BPWC customers already use. Austin confirmed
-                      MMS works fine in small batches, and the existing LSA
-                      auto-reply sends people to this exact number. */}
-                  <a
-                    href={SMS_HREF}
-                    onClick={() => trackTextPhotos('form')}
-                    className="flex items-center justify-center gap-2 rounded-xl border-2 border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-700 hover:border-sky-400"
-                  >
-                    <MessageSquare className="h-4 w-4" />
-                    Text photos instead
-                  </a>
-                </div>
-                <p className="mt-2 text-center text-xs text-slate-500">
-                  Texting? Send them to {PHONE_DISPLAY} a few at a time so they
-                  come through properly. You can submit this form either way.
-                </p>
+                <p className="mt-1.5 mb-3 text-sm text-slate-500">{PHOTO_INSTRUCTIONS.reassurance}</p>
+                <PhotoPicker
+                  photos={photos}
+                  onChange={setPhotos}
+                  smsHref={SMS_HREF}
+                  phoneDisplay={PHONE_DISPLAY}
+                  onTextPhotos={() => trackTextPhotos('form')}
+                />
               </div>
 
-              {error && (
-                <p className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
-                  {error}
-                </p>
-              )}
+              {failure && <SendFailureNotice kind={failure} smsHref={SMS_HREF} phoneDisplay={PHONE_DISPLAY} />}
 
               <button
                 type="submit"
                 disabled={sending}
-                className="w-full rounded-xl bg-sky-600 px-6 py-4 text-base font-semibold text-white transition hover:bg-sky-500 disabled:opacity-60"
+                className="w-full rounded-lg bg-squeegee px-6 py-4 text-base font-bold text-pacific transition-colors hover:bg-squeegee-hover disabled:opacity-60"
               >
-                {sending ? 'Sending…' : 'Send my estimate request'}
+                {sending
+                  ? photos.length
+                    ? `Sending ${photos.length} photo${photos.length === 1 ? '' : 's'}…`
+                    : 'Sending…'
+                  : failure
+                    ? 'Try again'
+                    : 'Send my estimate request'}
               </button>
               <p className="text-center text-xs text-slate-500">
                 We&rsquo;ll text you your final price. No spam, no sales calls.
@@ -923,15 +851,15 @@ export default function LandingPage() {
       )}
 
       {/* ── How it works ─────────────────────────────────────────────────── */}
-      <section className="bg-slate-50 px-4 py-14">
+      <section className="bg-glass px-4 py-14">
         <div className="mx-auto max-w-4xl">
-          <h2 className="text-center text-3xl font-bold text-slate-900">
+          <h2 className="font-display text-center text-3xl font-bold text-pacific">
             How it works
           </h2>
           <div className="mt-8 grid gap-6 sm:grid-cols-3">
             {STEPS.map((s, i) => (
-              <div key={s.title} className="rounded-2xl bg-white p-6">
-                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-sky-600 font-bold text-white">
+              <div key={s.title} className="rounded-xl bg-white p-6">
+                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-pacific font-bold text-white">
                   {i + 1}
                 </div>
                 <h3 className="mt-4 font-semibold text-slate-900">{s.title}</h3>
@@ -947,7 +875,7 @@ export default function LandingPage() {
       {/* ── Real reviews ─────────────────────────────────────────────────── */}
       <section className="bg-white px-4 py-14">
         <div className="mx-auto max-w-4xl">
-          <h2 className="text-center text-3xl font-bold text-slate-900">
+          <h2 className="font-display text-center text-3xl font-bold text-pacific">
             What Oahu says about us
           </h2>
           <p className="mt-2 text-center text-slate-600">
@@ -957,7 +885,7 @@ export default function LandingPage() {
             {TESTIMONIALS.map((t) => (
               <figure
                 key={t.name}
-                className="flex flex-col rounded-2xl border border-slate-200 bg-slate-50 p-5"
+                className="flex flex-col rounded-xl border border-slate-200 bg-white p-5"
               >
                 <div className="flex gap-0.5 text-amber-500">
                   {Array.from({ length: 5 }).map((_, i) => (
@@ -969,7 +897,7 @@ export default function LandingPage() {
                 </blockquote>
                 <figcaption className="mt-4 text-sm">
                   <span className="font-semibold text-slate-900">{t.name}</span>
-                  <span className="text-slate-500"> &middot; {t.source}</span>
+                  <span className="block text-slate-500">on {t.source}</span>
                 </figcaption>
               </figure>
             ))}
@@ -987,7 +915,7 @@ export default function LandingPage() {
             <ul className="mt-4 space-y-2">
               {INCLUDED.map((item) => (
                 <li key={item} className="flex items-start gap-2 text-slate-700">
-                  <Check className="mt-0.5 h-5 w-5 flex-shrink-0 text-sky-600" />
+                  <Check className="mt-0.5 h-5 w-5 flex-shrink-0 text-pacific" />
                   {item}
                 </li>
               ))}
@@ -996,15 +924,15 @@ export default function LandingPage() {
               Get on a regular schedule and save up to 20% on every visit.
             </p>
           </div>
-          <div className="rounded-2xl bg-sky-50 p-6">
-            <h2 className="text-2xl font-bold text-sky-950">
+          <div className="rounded-xl bg-glass p-6">
+            <h2 className="text-2xl font-bold text-pacific">
               Satisfaction guaranteed
             </h2>
-            <p className="mt-3 text-sky-900">
+            <p className="mt-3 text-slate-800">
               If something isn&rsquo;t right, tell us and we&rsquo;ll come back
               and re-clean it. No argument, no invoice.
             </p>
-            <p className="mt-4 text-sm text-sky-800">
+            <p className="mt-4 text-sm text-slate-700">
               We text you when the crew is on the way, so you&rsquo;re never
               stuck waiting on a four-hour window.
             </p>
@@ -1013,7 +941,7 @@ export default function LandingPage() {
       </section>
 
       {/* ── Service area ─────────────────────────────────────────────────── */}
-      <section className="bg-slate-900 px-4 py-14 text-center">
+      <section className="bg-pacific px-4 py-14 text-center">
         <div className="mx-auto max-w-2xl">
           <h2 className="text-2xl font-bold text-white">
             All of Oahu, North Shore to town
@@ -1025,20 +953,20 @@ export default function LandingPage() {
           <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
             <button
               onClick={() => scrollTo(calcRef)}
-              className="rounded-xl bg-sky-500 px-7 py-4 font-semibold text-white hover:bg-sky-400"
+              className="rounded-lg bg-squeegee px-7 py-4 font-bold text-pacific hover:bg-squeegee-hover"
             >
               See my price
             </button>
             <button
               onClick={openCallSheet}
-              className="flex items-center justify-center gap-2 rounded-xl border border-white/30 px-7 py-4 font-semibold text-white hover:bg-white/10"
+              className="flex items-center justify-center gap-2 rounded-lg border border-white/50 px-7 py-4 font-semibold text-white hover:bg-white/10"
             >
               <Phone className="h-4 w-4" />
               {PHONE_DISPLAY}
             </button>
           </div>
-          <p className="mt-8 text-xs text-slate-500">
-            Blue Pacific Window Cleaning &middot; Serving Oahu for over 30 years
+          <p className="mt-8 text-xs text-white/60">
+            Blue Pacific Window Cleaning, serving Oʻahu for over 30 years
           </p>
         </div>
       </section>
@@ -1046,7 +974,7 @@ export default function LandingPage() {
       {/* ── Mobile call bar — call-first on the device that can call ─────── */}
       <button
         onClick={openCallSheet}
-        className="fixed inset-x-0 bottom-0 z-40 flex w-full items-center justify-center gap-2 bg-sky-600 py-4 text-base font-semibold text-white shadow-lg md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 flex w-full items-center justify-center gap-2 bg-pacific py-4 text-base font-semibold text-white md:hidden"
       >
         <Phone className="h-5 w-5" />
         Call {PHONE_DISPLAY}
@@ -1063,7 +991,7 @@ export default function LandingPage() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-t-2xl bg-white p-6 sm:rounded-2xl"
+            className="w-full max-w-md rounded-t-xl bg-white p-6 sm:rounded-xl"
           >
             <div className="flex items-start justify-between gap-4">
               <h2 className="text-xl font-bold text-slate-900">
@@ -1084,17 +1012,17 @@ export default function LandingPage() {
               a final, exact price.
             </p>
 
-            <div className="mt-4 rounded-xl bg-sky-50 p-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-sky-950">
+            <div className="mt-4 rounded-xl bg-glass p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-pacific">
                 <Camera className="h-4 w-4" />
                 {PHOTO_INSTRUCTIONS.heading}
               </div>
-              <ul className="mt-2 space-y-1 text-sm text-sky-900">
+              <ul className="mt-2 space-y-1 text-sm text-slate-800">
                 {PHOTO_INSTRUCTIONS.steps.map((s) => (
                   <li key={s}>&bull; {s}</li>
                 ))}
               </ul>
-              <p className="mt-2 text-xs text-sky-800">
+              <p className="mt-2 text-xs text-slate-700">
                 {PHOTO_INSTRUCTIONS.reassurance}
               </p>
             </div>
@@ -1102,7 +1030,7 @@ export default function LandingPage() {
             <a
               href={SMS_HREF}
               onClick={() => trackTextPhotos('call_sheet')}
-              className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-6 py-4 text-base font-semibold text-white hover:bg-sky-500"
+              className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-pacific px-6 py-4 text-base font-semibold text-white hover:bg-glass0"
             >
               <MessageSquare className="h-5 w-5" />
               Text photos to {PHONE_DISPLAY}

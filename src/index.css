@@ -54,7 +54,16 @@
       @apply border-border;
     }
     body {
-      @apply bg-background text-foreground;
+      @apply bg-background text-foreground font-sans;
+    }
+  }
+
+  @layer utilities {
+    /* Display type: Archivo at full width, "like lettering on a work truck". */
+    .font-display {
+      font-family: 'Archivo Variable', Archivo, system-ui, sans-serif;
+      font-stretch: 125%;
+      letter-spacing: -0.01em;
     }
   }
 
